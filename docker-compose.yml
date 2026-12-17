@@ -1,0 +1,9 @@
+services:
+  yt-audio:
+    build: .
+    container_name: yt-audio-harjani
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend/media:/app/backend/media

@@ -1,0 +1,143 @@
+import { AudioCacheStorage, queryStorageQuota } from 'pwa-audio-player';
+import { resolveMediaUrl } from '../config';
+import type { LibraryTrack } from '../types/media';
+
+const AUDIO_CACHE_NAME = 'pwa-audio-cache-v1';
+const COVER_CACHE_NAME = 'yt-cover-cache-v1';
+const SNAPSHOT_KEY = 'yt_audio_library_snapshot_v1';
+
+export const audioCache = new AudioCacheStorage({
+  cacheName: AUDIO_CACHE_NAME,
+  metaStorageKey: 'yt_audio_cached_meta_v1',
+  playCountsStorageKey: 'yt_audio_play_counts_v1',
+  isAudioUrl: (url: string) => /\.(m4a|mp3|aac|wav)(\?.*)?$/i.test(url) || url.includes('/audio.m4a'),
+});
+
+export function readLibrarySnapshot(): LibraryTrack[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(SNAPSHOT_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((track: LibraryTrack) => ({
+      ...track,
+      audioUrl: resolveMediaUrl(track.audioUrl),
+      coverUrl: resolveMediaUrl(track.coverUrl),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export function writeLibrarySnapshot(tracks: LibraryTrack[]): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(tracks));
+  } catch {
+    // ignore storage quota errors on metadata
+  }
+}
+
+export async function requestPersistentStorage(): Promise<boolean> {
+  try {
+    if (navigator.storage && typeof navigator.storage.persist === 'function') {
+      return await navigator.storage.persist();
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+export async function cacheTrackOffline(track: LibraryTrack): Promise<boolean> {
+  await requestPersistentStorage();
+
+  const ok = await audioCache.cacheTrack(track.audioUrl, {
+    id: track.id,
+    name: track.title,
+    artist: track.artist,
+    cover: track.coverUrl,
+  });
+
+  if (ok && typeof caches !== 'undefined' && track.coverUrl) {
+    try {
+      const coverRes = await fetch(track.coverUrl);
+      if (coverRes.ok) {
+        const coverCache = await caches.open(COVER_CACHE_NAME);
+        await coverCache.put(track.coverUrl, coverRes);
+      }
+    } catch {
+      // cover caching failure is non-fatal
+    }
+  }
+
+  // Ensure track exists in offline snapshot even if offline later
+  if (ok) {
+    const snapshot = readLibrarySnapshot();
+    const without = snapshot.filter((t) => t.id !== track.id);
+    writeLibrarySnapshot([track, ...without]);
+  }
+
+  return ok;
+}
+
+export async function removeTrackOffline(track: LibraryTrack): Promise<void> {
+  await audioCache.delete([track.audioUrl, `id:${track.id}`]);
+  if (typeof caches !== 'undefined' && track.coverUrl) {
+    try {
+      const coverCache = await caches.open(COVER_CACHE_NAME);
+      await coverCache.delete(track.coverUrl);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function getCachedTrackIds(): Promise<Set<string>> {
+  const cached = new Set<string>();
+  try {
+    const { list } = await audioCache.scan({ sortBy: 'time', sortOrder: 'desc' });
+    for (const item of list) {
+      if (item.id) cached.add(String(item.id));
+      for (const u of item.urls) {
+        const match = u.match(/\/media\/([^/]+)\/audio\.m4a/);
+        if (match?.[1]) cached.add(match[1]);
+      }
+    }
+  } catch {
+    // ignore scan errors
+  }
+  return cached;
+}
+
+export async function getOfflineStats(): Promise<{
+  cachedCount: number;
+  audioMB: number;
+  quotaUsageMB: number;
+  quotaTotalMB: number;
+}> {
+  let cachedCount = 0;
+  let audioMB = 0;
+  try {
+    const { list, totalBytes } = await audioCache.scan({ sortBy: 'time', sortOrder: 'desc' });
+    cachedCount = list.length;
+    audioMB = Number((totalBytes / (1024 * 1024)).toFixed(1));
+  } catch {
+    // ignore
+  }
+
+  let quotaUsageMB = audioMB;
+  let quotaTotalMB = 0;
+  try {
+    const q = await queryStorageQuota();
+    if (q?.isAvailable) {
+      quotaUsageMB = Number(((q.usage || 0) / (1024 * 1024)).toFixed(1));
+      quotaTotalMB = Number(((q.quota || 0) / (1024 * 1024)).toFixed(0));
+    }
+  } catch {
+    // ignore
+  }
+
+  return { cachedCount, audioMB, quotaUsageMB, quotaTotalMB };
+}

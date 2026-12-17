@@ -1,0 +1,32 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "yt-audio-harjani",
+  "main": "worker/src/index.ts",
+  "compatibility_date": "2025-05-01",
+  "workers_dev": true,
+  "routes": [
+    {
+      "pattern": "yt.harjani.me",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "./frontend/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/media/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "yt_audio_db",
+      "database_name": "yt-audio-db",
+      "database_id": "fb0a5259-b821-45ae-b870-e18564ad7670"
+    }
+  ],
+  "kv_namespaces": [
+    {
+      "binding": "YT_AUDIO_KV",
+      "id": "d5f841758c0e426f81aae6292c3ade0d"
+    }
+  ]
+}
