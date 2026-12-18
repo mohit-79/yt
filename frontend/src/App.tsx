@@ -72,6 +72,8 @@ export default function App() {
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [isNowPlayingOpen, setIsNowPlayingOpen] = useState(false);
   const [onlinePreview, setOnlinePreview] = useState<OnlineSearchResult | null>(null);
+  const [showCacheDetails, setShowCacheDetails] = useState(false);
+  const [isClearingCache, setIsClearingCache] = useState(false);
   const [showUpdateNotice, setShowUpdateNotice] = useState(() => {
     if (typeof localStorage === "undefined") return false;
     const key = "yt_seen_update_v5";
@@ -372,6 +374,24 @@ export default function App() {
     }
   };
 
+  const handleClearOfflineCache = async () => {
+    if (isClearingCache) return;
+    if (typeof window !== "undefined" && !window.confirm("Clear all offline cached songs from this device?")) {
+      return;
+    }
+    setIsClearingCache(true);
+    try {
+      const { audioCache } = await import("./services/offlineLibrary");
+      await audioCache.clear();
+      if (typeof caches !== "undefined") {
+        await caches.delete("yt-cover-cache-v1").catch(() => {});
+      }
+      await refreshCacheState();
+    } finally {
+      setIsClearingCache(false);
+    }
+  };
+
   const handleTrackAdded = async (track: LibraryTrack, autoCache: boolean) => {
     setSelectedCategory("All");
     setTracks((prev) => {
@@ -616,14 +636,53 @@ export default function App() {
                 </div>
 
                 {activeTab === "offline" && (
-                  <div className="mb-4 rounded-xl bg-emerald-950/30 border border-emerald-800/40 p-3 text-xs text-emerald-200 flex items-start gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                    <div>
-                      <strong>iPhone Continuous Playback Tip:</strong> On iOS Safari, tap Share →
-                      &ldquo;Add to Home Screen&rdquo;. Open from the Home Screen icon, tap{' '}
-                      <strong>Play All (Loop)</strong>, and lock the screen—tracks are pre-cached
-                      as lightweight AAC (.m4a) audio for minimal battery use.
+                  <div className="mb-4 flex flex-col gap-2.5">
+                    <div className="rounded-xl bg-emerald-950/30 border border-emerald-800/40 p-3 text-xs text-emerald-200 flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <div>
+                        <strong>iPhone Continuous Playback Tip:</strong> On iOS Safari, tap Share →
+                        &ldquo;Add to Home Screen&rdquo;. Open from the Home Screen icon, tap{' '}
+                        <strong>Play All (Loop)</strong>, and lock the screen—tracks are pre-cached
+                        for minimal battery use.
+                      </div>
                     </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        onClick={() => setShowCacheDetails((v) => !v)}
+                        className="text-xs px-3 py-1.5"
+                      >
+                        {showCacheDetails ? "Hide Cache Info" : "View Cache"}
+                      </Button>
+                      <Button
+                        type="button"
+                        onClick={() => void handleClearOfflineCache()}
+                        disabled={isClearingCache || cachedIds.size === 0}
+                        className="text-xs px-3 py-1.5 bg-red-600/20 hover:bg-red-600/35 text-red-300 border border-red-500/30 disabled:opacity-40"
+                      >
+                        {isClearingCache ? "Clearing..." : "Clear Cache"}
+                      </Button>
+                    </div>
+
+                    {showCacheDetails && (
+                      <div className="rounded-xl bg-[#18181b] border border-neutral-800 p-3 text-xs text-neutral-300 grid grid-cols-2 sm:grid-cols-3 gap-2">
+                        <div>
+                          <div className="text-neutral-500">Cached Tracks</div>
+                          <div className="font-semibold text-white">{offlineStats.cachedCount}</div>
+                        </div>
+                        <div>
+                          <div className="text-neutral-500">Audio Cache</div>
+                          <div className="font-semibold text-white">{offlineStats.audioMB} MB</div>
+                        </div>
+                        <div>
+                          <div className="text-neutral-500">Browser Quota</div>
+                          <div className="font-semibold text-white">
+                            {offlineStats.quotaUsageMB} / {offlineStats.quotaTotalMB || "?"} MB
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 
