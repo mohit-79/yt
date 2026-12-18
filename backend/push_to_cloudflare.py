@@ -106,15 +106,39 @@ def push_youtube_url(yt_url: str) -> None:
                 print("Uploaded to yt.harjani.me:", resp.json()["track"]["title"])
         else:
             track_id = f"yt_{yt_id}" if yt_id else f"upl_{duration}"
-            chunk_count = (file_size + chunk_size - 1) // chunk_size
-            with final_audio.open("rb") as af:
-                for idx in range(chunk_count):
-                    print(f"   Uploading chunk {idx + 1}/{chunk_count}...", flush=True)
-                    chunk_bytes = af.read(chunk_size)
+            hls_dir = work / "hls"
+            hls_dir.mkdir(exist_ok=True)
+            subprocess.run(
+                [
+                    ffmpeg_bin,
+                    "-y",
+                    "-i",
+                    str(final_audio),
+                    "-c:a",
+                    "copy",
+                    "-f",
+                    "hls",
+                    "-hls_time",
+                    "10",
+                    "-hls_playlist_type",
+                    "vod",
+                    "-hls_segment_filename",
+                    str(hls_dir / "seg_%04d.ts"),
+                    str(hls_dir / "index.m3u8"),
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+            )
+
+            hls_files = [hls_dir / "index.m3u8"] + sorted(hls_dir.glob("seg_*.ts"))
+            for idx, hf in enumerate(hls_files, 1):
+                print(f"   Uploading HLS {idx}/{len(hls_files)} ({hf.name})...", flush=True)
+                with hf.open("rb") as hfh:
                     c_resp = httpx.post(
-                        "https://yt.harjani.me/api/upload-chunk",
-                        files={"chunk": ("chunk.bin", chunk_bytes, "application/octet-stream")},
-                        data={"trackId": track_id, "chunkIndex": str(idx)},
+                        "https://yt.harjani.me/api/upload-hls-segment",
+                        files={"file": (hf.name, hfh, "application/octet-stream")},
+                        data={"trackId": track_id, "name": hf.name},
                         timeout=120.0,
                     )
                     c_resp.raise_for_status()
@@ -129,16 +153,16 @@ def push_youtube_url(yt_url: str) -> None:
                         "artist": artist,
                         "duration": str(duration),
                         "fileSize": str(file_size),
-                        "chunkCount": str(chunk_count),
+                        "chunkCount": str(len(hls_files)),
                         "source": "youtube",
                         "youtubeId": yt_id,
                         "sourceUrl": yt_url,
-                        "audioMime": "audio/mp4",
+                        "audioMime": "application/vnd.apple.mpegurl",
                     },
                     timeout=120.0,
                 )
                 fin_resp.raise_for_status()
-                print("Uploaded (chunked) to yt.harjani.me:", fin_resp.json()["track"]["title"])
+                print("Uploaded (HLS) to yt.harjani.me:", fin_resp.json()["track"]["title"])
 
 
 def push_playlist_or_url(target_url: str) -> None:

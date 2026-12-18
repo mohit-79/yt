@@ -94,6 +94,19 @@ self.addEventListener('fetch', (event) => {
   // Never cache API calls
   if (url.pathname.startsWith('/api/')) return;
 
+  // HLS playlist & segments: cache-first for instant iOS seeking
+  if (url.pathname.endsWith('/index.m3u8') || /\/seg_\d+\.ts$/i.test(url.pathname)) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(AUDIO_CACHE);
+        const cached = (await cache.match(req.url)) || (await cache.match(url.pathname));
+        if (cached) return cached;
+        return fetch(req);
+      })()
+    );
+    return;
+  }
+
   // Cached offline audio with iOS Safari 206 Partial Content support
   if (url.pathname.endsWith('/audio.m4a') || /\.(m4a|mp3|aac|wav)$/i.test(url.pathname)) {
     event.respondWith(

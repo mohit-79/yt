@@ -10,7 +10,10 @@ export const audioCache = new AudioCacheStorage({
   cacheName: AUDIO_CACHE_NAME,
   metaStorageKey: 'yt_audio_cached_meta_v1',
   playCountsStorageKey: 'yt_audio_play_counts_v1',
-  isAudioUrl: (url: string) => /\.(m4a|mp3|aac|wav)(\?.*)?$/i.test(url) || url.includes('/audio.m4a'),
+  isAudioUrl: (url: string) =>
+    /\.(m4a|mp3|aac|wav|m3u8)(\?.*)?$/i.test(url) ||
+    url.includes('/audio.m4a') ||
+    url.includes('/index.m3u8'),
 });
 
 export function readLibrarySnapshot(): LibraryTrack[] {
@@ -59,8 +62,42 @@ export async function cacheTrackOffline(
 
   let ok = false;
   try {
-    const res = await fetch(track.audioUrl);
-    if (!res.ok) return false;
+    if (track.audioUrl.endsWith('/index.m3u8') && typeof caches !== 'undefined') {
+      const cache = await caches.open(AUDIO_CACHE_NAME);
+      const m3u8Res = await fetch(track.audioUrl);
+      if (!m3u8Res.ok) return false;
+      const m3u8Text = await m3u8Res.clone().text();
+      await cache.put(track.audioUrl, m3u8Res);
+
+      const baseUrl = track.audioUrl.slice(0, track.audioUrl.lastIndexOf('/') + 1);
+      const segments = m3u8Text
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !l.startsWith('#'));
+
+      for (let i = 0; i < segments.length; i++) {
+        const segUrl = `${baseUrl}${segments[i]}`;
+        const segRes = await fetch(segUrl);
+        if (!segRes.ok) return false;
+        await cache.put(segUrl, segRes);
+        onProgress?.(Math.min(99, Math.round(((i + 1) / segments.length) * 100)));
+      }
+
+      const metaMap = audioCache.readMeta();
+      metaMap[track.audioUrl] = {
+        id: track.id,
+        name: track.title,
+        artist: track.artist,
+        cover: track.coverUrl,
+        time: Date.now(),
+        playCount: audioCache.getPlayCount(track.id),
+      };
+      audioCache.writeMeta(metaMap);
+      onProgress?.(100);
+      ok = true;
+    } else {
+      const res = await fetch(track.audioUrl);
+      if (!res.ok) return false;
 
     const total = Number(res.headers.get('Content-Length') || track.fileSize || 0);
     let finalResponse: Response;
@@ -109,6 +146,7 @@ export async function cacheTrackOffline(
       audioCache.writeMeta(metaMap);
       onProgress?.(100);
       ok = true;
+    }
     }
   } catch {
     ok = false;

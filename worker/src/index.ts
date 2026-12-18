@@ -52,12 +52,13 @@ function jsonResponse(data: unknown, status = 200): Response {
 }
 
 function rowToApiTrack(row: TrackRow) {
+  const isHls = row.audio_mime === "application/vnd.apple.mpegurl";
   return {
     id: row.id,
     title: row.title,
     artist: row.artist,
     duration: row.duration,
-    audioUrl: `/media/${row.id}/audio.m4a`,
+    audioUrl: isHls ? `/media/${row.id}/index.m3u8` : `/media/${row.id}/audio.m4a`,
     coverUrl: `/media/${row.id}/cover.jpg`,
     source: row.source === "youtube" ? "youtube" : "upload",
     category: row.category,
@@ -469,6 +470,20 @@ export default {
 
         await env.yt_audio_db.prepare("DELETE FROM tracks WHERE id = ?").bind(tid).run();
         return jsonResponse({ deleted: tid });
+      }
+
+      // HLS segment upload for large tracks (instant seeking on iOS Safari)
+      if (path === "/api/upload-hls-segment" && request.method === "POST") {
+        const form = await request.formData();
+        const trackId = String(form.get("trackId") || "").replace(/[^a-zA-Z0-9_-]/g, "");
+        const name = String(form.get("name") || "").replace(/[^a-zA-Z0-9_.-]/g, "");
+        const file = form.get("file");
+        if (!trackId || !name || !file || typeof file === "string") {
+          return jsonResponse({ detail: "trackId, name, and file are required" }, 400);
+        }
+        const buf = await (file as File).arrayBuffer();
+        await env.YT_AUDIO_KV.put(`media:${trackId}:hls:${name}`, buf);
+        return jsonResponse({ ok: true, trackId, name, size: buf.byteLength });
       }
 
       // Chunked upload for large files (>10 MiB) to stay well under 128 MB Worker RAM
@@ -970,6 +985,29 @@ export default {
           .run();
 
         return jsonResponse({ track: rowToApiTrack(row) });
+      }
+
+      // Serve HLS playlist & segments
+      const hlsMatch = path.match(/^\/media\/([a-zA-Z0-9_-]+)\/(index\.m3u8|seg_\d+\.ts)$/);
+      if (hlsMatch && (request.method === "GET" || request.method === "HEAD")) {
+        const tid = hlsMatch[1];
+        const fileName = hlsMatch[2];
+        const buf = await env.YT_AUDIO_KV.get(`media:${tid}:hls:${fileName}`, "arrayBuffer");
+        if (!buf) {
+          return new Response("HLS asset not found", { status: 404, headers: CORS_HEADERS });
+        }
+        const contentType = fileName.endsWith(".m3u8")
+          ? "application/vnd.apple.mpegurl"
+          : "video/mp2t";
+        return new Response(request.method === "HEAD" ? null : buf, {
+          status: 200,
+          headers: {
+            "Content-Type": contentType,
+            "Content-Length": String(buf.byteLength),
+            "Cache-Control": "public, max-age=31536000, immutable",
+            ...CORS_HEADERS,
+          },
+        });
       }
 
       // Stream audio with RFC 7233 HTTP 206 Partial Content support from KV chunks
