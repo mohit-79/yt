@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, CheckCheck, RefreshCw, Terminal, Trash2, X } from "lucide-react";
+import { Check, CheckCheck, RefreshCw, RotateCcw, Terminal, Trash2, X } from "lucide-react";
 import { Button } from "./Button";
 import {
   approveAllRequests,
@@ -190,6 +190,17 @@ export function AdminRequestsView() {
                       <X className="w-4 h-4" />
                     </button>
                   </>
+                )}
+
+                {(req.status === "done" || req.status === "rejected") && (
+                  <button
+                    type="button"
+                    onClick={() => void handleStatus(req.id, "approved")}
+                    title="Re-request (mark approved for laptop sync)"
+                    className="p-2 rounded-full bg-blue-600/20 text-blue-300 hover:bg-blue-600/40"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                  </button>
                 )}
 
                 <button
