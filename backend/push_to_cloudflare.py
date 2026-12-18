@@ -136,16 +136,22 @@ def push_youtube_url(yt_url: str) -> None:
             done_hls = 0
 
             def _upload_hls(hf: Path) -> None:
-                with hf.open("rb") as hfh:
-                    c_resp = httpx.post(
-                        "https://yt.harjani.me/api/upload-hls-segment",
-                        files={"file": (hf.name, hfh, "application/octet-stream")},
-                        data={"trackId": track_id, "name": hf.name},
-                        timeout=120.0,
-                    )
-                    c_resp.raise_for_status()
+                for attempt in range(3):
+                    try:
+                        with hf.open("rb") as hfh:
+                            c_resp = httpx.post(
+                                "https://yt.harjani.me/api/upload-hls-segment",
+                                files={"file": (hf.name, hfh, "application/octet-stream")},
+                                data={"trackId": track_id, "name": hf.name},
+                                timeout=120.0,
+                            )
+                            c_resp.raise_for_status()
+                        return
+                    except httpx.HTTPError:
+                        if attempt == 2:
+                            raise
 
-            with ThreadPoolExecutor(max_workers=8) as pool:
+            with ThreadPoolExecutor(max_workers=4) as pool:
                 futures = [pool.submit(_upload_hls, hf) for hf in hls_files]
                 for fut in as_completed(futures):
                     fut.result()
