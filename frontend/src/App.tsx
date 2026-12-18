@@ -74,7 +74,7 @@ export default function App() {
   const [onlinePreview, setOnlinePreview] = useState<OnlineSearchResult | null>(null);
   const [showUpdateNotice, setShowUpdateNotice] = useState(() => {
     if (typeof localStorage === "undefined") return false;
-    const key = "yt_seen_update_v2";
+    const key = "yt_seen_update_v5";
     if (localStorage.getItem(key) === "1") return false;
     localStorage.setItem(key, "1");
     return true;
@@ -498,7 +498,7 @@ export default function App() {
             {showUpdateNotice && (
               <div className="mt-3 mb-1 flex items-center justify-between gap-2 rounded-xl bg-emerald-600/20 border border-emerald-500/40 px-3.5 py-2.5 text-xs text-emerald-200">
                 <span>
-                  <strong>App updated</strong> — Latest offline &amp; screen-off auto-advance fix is active.
+                  <strong>cleanest update</strong> — Debounced seeking &amp; stateless SW range slicing active.
                 </span>
                 <button
                   type="button"

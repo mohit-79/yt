@@ -3,7 +3,7 @@ import ReactDOM from "react-dom/client";
 import App from "./App.tsx";
 import "./index.css";
 
-const APP_VERSION = "2026-12-18-v2";
+const APP_VERSION = "2026-12-18-v5";
 const VERSION_KEY = "yt_audio_app_version";
 
 async function ensureLatestOneTime(): Promise<void> {

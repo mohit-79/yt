@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'yt-audio-shell-v2';
+const SHELL_CACHE = 'yt-audio-shell-v3';
 const COVER_CACHE = 'yt-cover-cache-v1';
 const AUDIO_CACHE = 'pwa-audio-cache-v1';
 const BACKEND_ORIGINS = new Set([self.location.origin, 'https://yt.harjani.me']);

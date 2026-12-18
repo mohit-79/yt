@@ -1,3 +1,4 @@
+import { useRef, useState } from "react";
 import {
   ChevronDown,
   Clock,
@@ -59,6 +60,9 @@ export function NowPlayingModal({
   onToggleSleepEndOfTrack,
   onAddToPlaylist,
 }: NowPlayingModalProps) {
+  const [scrubVal, setScrubVal] = useState<number | null>(null);
+  const seekTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   if (!open || !state.currentTrack) return null;
 
   const track = state.currentTrack;
@@ -137,12 +141,24 @@ export function NowPlayingModal({
             type="range"
             min={0}
             max={Math.max(1, Math.floor(state.duration || 0))}
-            value={Math.min(state.currentTime || 0, state.duration || 0)}
-            onChange={(e) => onSeek(Number(e.target.value))}
+            value={
+              scrubVal !== null
+                ? scrubVal
+                : Math.min(state.currentTime || 0, state.duration || 0)
+            }
+            onChange={(e) => {
+              const nextSec = Number(e.target.value);
+              setScrubVal(nextSec);
+              if (seekTimerRef.current) clearTimeout(seekTimerRef.current);
+              seekTimerRef.current = setTimeout(() => {
+                onSeek(nextSec);
+                setScrubVal(null);
+              }, 150);
+            }}
             className="w-full accent-red-600 h-1.5 bg-neutral-800 rounded-lg cursor-pointer"
           />
           <div className="flex justify-between text-xs text-neutral-400 mt-1.5 tabular-nums">
-            <span>{fmtTime(state.currentTime)}</span>
+            <span>{fmtTime(scrubVal !== null ? scrubVal : state.currentTime)}</span>
             <span>{fmtTime(state.duration)}</span>
           </div>
         </div>
