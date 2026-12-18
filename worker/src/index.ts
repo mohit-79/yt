@@ -575,7 +575,11 @@ export default {
           if (coverBytes.byteLength > 0) {
             coverMime = coverFile.type || "image/jpeg";
             hasCover = 1;
-            await env.YT_AUDIO_KV.put(`media:${trackId}:cover`, coverBytes);
+            if (env.SUPABASE_URL && env.SUPABASE_SECRET_KEY) {
+              await supabasePut(env, `${trackId}/cover.jpg`, coverBytes, coverMime);
+            } else {
+              await env.YT_AUDIO_KV.put(`media:${trackId}:cover`, coverBytes);
+            }
           }
         }
 
@@ -1139,7 +1143,10 @@ export default {
           .first<TrackRow>();
 
         if (row?.has_cover) {
-          const buf = await env.YT_AUDIO_KV.get(`media:${tid}:cover`, "arrayBuffer");
+          let buf = await env.YT_AUDIO_KV.get(`media:${tid}:cover`, "arrayBuffer");
+          if (!buf && env.SUPABASE_URL) {
+            buf = await supabaseGet(env, `${tid}/cover.jpg`);
+          }
           if (buf) {
             return new Response(buf, {
               status: 200,
