@@ -654,29 +654,40 @@ export default {
           return jsonResponse({ detail: "Uploaded file is empty" }, 400);
         }
 
+        const audioMime = fileObj.type || (fileObj.name.toLowerCase().endsWith(".mp3") ? "audio/mpeg" : "audio/mp4");
         const chunkCount = Math.ceil(bytes.byteLength / CHUNK_SIZE);
-        const kvWrites: Promise<void>[] = [];
-        for (let i = 0; i < chunkCount; i++) {
-          const slice = bytes.subarray(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
-          kvWrites.push(env.YT_AUDIO_KV.put(`media:${trackId}:chunk:${i}`, slice));
-        }
-
         let hasCover = 0;
         let coverMime = "image/jpeg";
         const coverField = form.get("cover");
-        if (coverField && typeof coverField !== "string") {
-          const coverFile = coverField as File;
-          const coverBytes = await coverFile.arrayBuffer();
-          if (coverBytes.byteLength > 0) {
-            coverMime = coverFile.type || "image/jpeg";
-            hasCover = 1;
-            kvWrites.push(env.YT_AUDIO_KV.put(`media:${trackId}:cover`, coverBytes));
+
+        if (env.SUPABASE_URL && env.SUPABASE_SECRET_KEY) {
+          await supabasePut(env, `${trackId}/audio.m4a`, bytes.buffer as ArrayBuffer, audioMime);
+          if (coverField && typeof coverField !== "string") {
+            const coverFile = coverField as File;
+            const coverBytes = await coverFile.arrayBuffer();
+            if (coverBytes.byteLength > 0) {
+              coverMime = coverFile.type || "image/jpeg";
+              hasCover = 1;
+              await supabasePut(env, `${trackId}/cover.jpg`, coverBytes, coverMime);
+            }
           }
+        } else {
+          const kvWrites: Promise<void>[] = [];
+          for (let i = 0; i < chunkCount; i++) {
+            const slice = bytes.subarray(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+            kvWrites.push(env.YT_AUDIO_KV.put(`media:${trackId}:chunk:${i}`, slice));
+          }
+          if (coverField && typeof coverField !== "string") {
+            const coverFile = coverField as File;
+            const coverBytes = await coverFile.arrayBuffer();
+            if (coverBytes.byteLength > 0) {
+              coverMime = coverFile.type || "image/jpeg";
+              hasCover = 1;
+              kvWrites.push(env.YT_AUDIO_KV.put(`media:${trackId}:cover`, coverBytes));
+            }
+          }
+          await Promise.all(kvWrites);
         }
-
-        await Promise.all(kvWrites);
-
-        const audioMime = fileObj.type || (fileObj.name.toLowerCase().endsWith(".mp3") ? "audio/mpeg" : "audio/mp4");
         const createdAt = Date.now();
         const category = sourceRaw === "youtube" ? "YouTube" : "Uploaded";
 
@@ -1107,11 +1118,34 @@ export default {
         const firstChunk = Math.floor(start / chunkSize);
         const lastChunk = Math.floor(end / chunkSize);
 
+        // Check if stored in KV (legacy) or Supabase Storage
+        const firstKvCheck = await env.YT_AUDIO_KV.get(`media:${tid}:chunk:${firstChunk}`, "arrayBuffer");
+        if (!firstKvCheck && env.SUPABASE_URL) {
+          const base = env.SUPABASE_URL.trim().replace(/\/+$/, "");
+          const key = (env.SUPABASE_SECRET_KEY || "").trim();
+          const sbRes = await fetch(`${base}/storage/v1/object/yt-audio/${tid}/audio.m4a`, {
+            headers: {
+              ...(key ? { Authorization: `Bearer ${key}`, apikey: key } : {}),
+              ...(rangeHeader ? { Range: rangeHeader } : {}),
+            },
+          });
+          if (!sbRes.ok && sbRes.status !== 206) {
+            return new Response("Audio not found", { status: 404, headers: CORS_HEADERS });
+          }
+          const sbHeaders = new Headers(sbRes.headers);
+          Object.entries(CORS_HEADERS).forEach(([k, v]) => sbHeaders.set(k, v));
+          sbHeaders.set("Accept-Ranges", "bytes");
+          return new Response(sbRes.body, { status: sbRes.status, headers: sbHeaders });
+        }
+
         const stream = new ReadableStream<Uint8Array>({
           async start(controller) {
             try {
               for (let idx = firstChunk; idx <= lastChunk; idx++) {
-                const buf = await env.YT_AUDIO_KV.get(`media:${tid}:chunk:${idx}`, "arrayBuffer");
+                const buf =
+                  idx === firstChunk
+                    ? firstKvCheck
+                    : await env.YT_AUDIO_KV.get(`media:${tid}:chunk:${idx}`, "arrayBuffer");
                 if (!buf) {
                   controller.error(new Error(`Missing chunk ${idx}`));
                   return;
