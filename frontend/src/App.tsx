@@ -17,6 +17,7 @@ import { AdminRequestsView } from "./components/AdminRequestsView";
 import { Button } from "./components/Button";
 import { IS_ADMIN_HOST } from "./config";
 import { readLastPlayed, useYouTubeAudioPlayer } from "./hooks/useYouTubeAudioPlayer";
+import { fuzzySearchTracks } from "./utils/fuzzySearch";
 import {
   deleteServerTrack,
   fetchServerLibrary,
@@ -217,20 +218,17 @@ export default function App() {
   }, [tracks]);
 
   const filteredHomeTracks = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return tracks.filter((t) => {
+    const base = tracks.filter((t) => {
       if (activeTab === "offline" && !cachedIds.has(t.id)) return false;
       if (activeTab === "home") {
         if (selectedCategory === "Offline Ready" && !cachedIds.has(t.id)) return false;
         if (selectedCategory === "YouTube" && t.source !== "youtube") return false;
         if (selectedCategory === "Uploaded" && t.source !== "upload") return false;
       }
-      if (!q) return true;
-      return (
-        t.title.toLowerCase().includes(q) ||
-        t.artist.toLowerCase().includes(q)
-      );
+      return true;
     });
+    if (!searchQuery.trim()) return base;
+    return fuzzySearchTracks(base, searchQuery);
   }, [tracks, cachedIds, activeTab, selectedCategory, searchQuery]);
 
   const uncachedTracks = useMemo(
