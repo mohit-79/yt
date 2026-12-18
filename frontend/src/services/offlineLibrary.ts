@@ -62,7 +62,7 @@ export async function cacheTrackOffline(
     const res = await fetch(track.audioUrl);
     if (!res.ok) return false;
 
-    const total = Number(res.headers.get('Content-Length') || 0);
+    const total = Number(res.headers.get('Content-Length') || track.fileSize || 0);
     let finalResponse: Response;
 
     if (res.body && total > 0) {
