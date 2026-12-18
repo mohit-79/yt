@@ -103,18 +103,46 @@ export default function App() {
 
   const refreshLibrary = useCallback(async () => {
     setIsRefreshingLibrary(true);
+    let loadedTracks: LibraryTrack[] = [];
+    let online = false;
     try {
       const serverTracks = await fetchServerLibrary();
+      loadedTracks = serverTracks;
       setTracks(serverTracks);
       writeLibrarySnapshot(serverTracks);
       setIsOfflineNetwork(false);
+      online = true;
     } catch {
       const snapshot = readLibrarySnapshot();
+      loadedTracks = snapshot;
       setTracks(snapshot);
       setIsOfflineNetwork(true);
     } finally {
       await refreshCacheState();
       setIsRefreshingLibrary(false);
+    }
+
+    // Auto-download any newly added songs in the background when online
+    if (online && loadedTracks.length > 0) {
+      const ids = await getCachedTrackIds();
+      const missing = loadedTracks.filter((t) => !ids.has(t.id));
+      for (const track of missing) {
+        setCachingIds((prev) => new Set(prev).add(track.id));
+        try {
+          await cacheTrackOffline(track, (pct) => {
+            setCachingProgress((prev) => ({ ...prev, [track.id]: pct }));
+          });
+        } finally {
+          setCachingIds((prev) => {
+            const nextSet = new Set(prev);
+            nextSet.delete(track.id);
+            return nextSet;
+          });
+        }
+      }
+      if (missing.length > 0) {
+        await refreshCacheState();
+      }
     }
   }, [refreshCacheState]);
 

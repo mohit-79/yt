@@ -104,6 +104,16 @@ export function useYouTubeAudioPlayer() {
     const unsubscribeTimer = player.getSleepTimer().subscribe((timerState) => {
       setSleepRemainingSec(timerState.remainingSeconds);
       setSleepEndOfTrack(timerState.option === 'endOfTrack');
+      if (
+        typeof timerState.option === 'number' &&
+        timerState.option > 0 &&
+        timerState.remainingSeconds > 0 &&
+        timerState.remainingSeconds <= 10
+      ) {
+        player.setVolume(Math.max(0.05, timerState.remainingSeconds / 10));
+      } else if (!timerState.isActive) {
+        player.setVolume(1.0);
+      }
     });
     return () => {
       unsubscribePlayer();

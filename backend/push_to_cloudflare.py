@@ -141,8 +141,41 @@ def push_youtube_url(yt_url: str) -> None:
                 print("Uploaded (chunked) to yt.harjani.me:", fin_resp.json()["track"]["title"])
 
 
+def push_playlist_or_url(target_url: str) -> None:
+    if "list=" in target_url or "/playlist" in target_url:
+        yt_dlp_bin = shutil.which("yt-dlp")
+        if not yt_dlp_bin:
+            raise RuntimeError("yt-dlp must be installed on PATH.")
+        res = subprocess.run(
+            [yt_dlp_bin, "--flat-playlist", "--dump-single-json", "--no-warnings", target_url],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout:
+            data = json.loads(res.stdout)
+            entries = data.get("entries") or []
+            if entries:
+                print(f"Found {len(entries)} track(s) in playlist. Uploading...")
+                for i, entry in enumerate(entries, 1):
+                    vid = entry.get("id")
+                    v_url = entry.get("url") or (f"https://www.youtube.com/watch?v={vid}" if vid else "")
+                    if not v_url:
+                        continue
+                    print(f"[{i}/{len(entries)}] {entry.get('title') or v_url}")
+                    try:
+                        push_youtube_url(v_url)
+                    except Exception as exc:
+                        print(f"   Skipped ({v_url}): {exc}")
+                return
+    push_youtube_url(target_url)
+
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: push_yt.bat <YOUTUBE_URL>")
+        print("Usage: push_yt.bat <YOUTUBE_URL_OR_PLAYLIST>")
         sys.exit(1)
-    push_youtube_url(sys.argv[1])
+    push_playlist_or_url(sys.argv[1])
