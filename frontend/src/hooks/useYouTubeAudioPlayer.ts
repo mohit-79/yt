@@ -63,7 +63,7 @@ function getSharedPlayer(): PwaPlayer {
         hardPauseTimeoutMs: 0,
       },
       preloadAdjacent: true,
-      precacheNext: true,
+      precacheNext: false,
       enforceTrackNavigation: true,
       enableLockscreenLyrics: false,
       interruptionRecovery: true,
