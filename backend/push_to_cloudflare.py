@@ -28,7 +28,7 @@ def push_youtube_url(yt_url: str) -> None:
                 "--js-runtimes",
                 "node",
                 "-f",
-                "bestaudio/best",
+                "bestaudio[ext=m4a]/bestaudio/best",
                 "--extract-audio",
                 "--audio-format",
                 "m4a",
