@@ -1,5 +1,5 @@
 import { apiUrl, resolveMediaUrl } from '../config';
-import type { LibraryTrack, OnlineSearchResult, SongRequest } from '../types/media';
+import type { LibraryTrack, OnlineSearchResult, Playlist, SongRequest } from '../types/media';
 
 function normalizeTrack(track: LibraryTrack): LibraryTrack {
   return {
@@ -133,6 +133,30 @@ export async function updateRequestStatus(
 
 export async function deleteSongRequest(id: string): Promise<void> {
   const res = await fetch(apiUrl(`/api/requests/${encodeURIComponent(id)}`), {
+    method: 'DELETE',
+    headers: adminHeaders(),
+  });
+  await parseJsonOrThrow<{ deleted: string }>(res);
+}
+
+export async function fetchSharedPlaylists(): Promise<Playlist[]> {
+  const res = await fetch(apiUrl('/api/playlists'), { cache: 'no-store' });
+  const data = await parseJsonOrThrow<{ playlists: Playlist[] }>(res);
+  return data.playlists || [];
+}
+
+export async function saveSharedPlaylist(playlist: Playlist): Promise<Playlist> {
+  const res = await fetch(apiUrl('/api/playlists'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+    body: JSON.stringify(playlist),
+  });
+  const data = await parseJsonOrThrow<{ playlist: Playlist }>(res);
+  return data.playlist;
+}
+
+export async function deleteSharedPlaylist(id: string): Promise<void> {
+  const res = await fetch(apiUrl(`/api/playlists/${encodeURIComponent(id)}`), {
     method: 'DELETE',
     headers: adminHeaders(),
   });

@@ -145,6 +145,18 @@ async function ensureSchema(db: D1Database): Promise<void> {
       )`
     )
     .run();
+
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS playlists (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        track_ids TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`
+    )
+    .run();
 }
 
 function extractYoutubeDurationSec(text: string | undefined): number {
@@ -751,6 +763,66 @@ export default {
         const reqId = reqDeleteMatch[1];
         await env.yt_audio_db.prepare("DELETE FROM requests WHERE id = ?").bind(reqId).run();
         return jsonResponse({ deleted: reqId });
+      }
+
+      // Shared Admin Playlists (cached to all users)
+      if (path === "/api/playlists" && request.method === "GET") {
+        await ensureSchema(env.yt_audio_db);
+        const { results } = await env.yt_audio_db
+          .prepare("SELECT * FROM playlists ORDER BY updated_at DESC")
+          .all<any>();
+        const playlists = (results || []).map((r) => ({
+          id: r.id,
+          name: r.name,
+          trackIds: (() => {
+            try {
+              const parsed = JSON.parse(r.track_ids || "[]");
+              return Array.isArray(parsed) ? parsed : [];
+            } catch {
+              return [];
+            }
+          })(),
+          createdAt: r.created_at,
+          updatedAt: r.updated_at,
+          shared: true,
+        }));
+        return jsonResponse({ playlists });
+      }
+
+      if (path === "/api/playlists" && request.method === "POST") {
+        if (!isAdminAuthorized(request, env)) {
+          return jsonResponse({ detail: "Invalid or missing Admin PIN" }, 401);
+        }
+        await ensureSchema(env.yt_audio_db);
+        const body: any = await request.json().catch(() => ({}));
+        const id = String(body?.id || makeSlugId("pl")).replace(/[^a-zA-Z0-9_-]/g, "");
+        const name = String(body?.name || "").trim() || "Shared Playlist";
+        const trackIds = Array.isArray(body?.trackIds) ? body.trackIds.map(String) : [];
+        const now = Date.now();
+        const createdAt = parseInt(String(body?.createdAt || now), 10) || now;
+
+        await env.yt_audio_db
+          .prepare(
+            `INSERT OR REPLACE INTO playlists (id, name, track_ids, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?)`
+          )
+          .bind(id, name, JSON.stringify(trackIds), createdAt, now)
+          .run();
+
+        return jsonResponse({
+          playlist: { id, name, trackIds, createdAt, updatedAt: now, shared: true },
+        });
+      }
+
+      const plDeleteMatch = path.match(/^\/api\/playlists\/([a-zA-Z0-9_-]+)$/);
+      if (plDeleteMatch && request.method === "DELETE") {
+        if (!isAdminAuthorized(request, env)) {
+          return jsonResponse({ detail: "Invalid or missing Admin PIN" }, 401);
+        }
+        await ensureSchema(env.yt_audio_db);
+        const plId = plDeleteMatch[1];
+        await env.yt_audio_db.prepare("DELETE FROM playlists WHERE id = ?").bind(plId).run();
+        return jsonResponse({ deleted: plId });
       }
 
       // YouTube URL fetch: prefer external yt-dlp micro-extractor -> Cloudflare KV/D1, fallback to Innertube/Piped

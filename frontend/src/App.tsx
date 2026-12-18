@@ -20,8 +20,11 @@ import { readLastPlayed, useYouTubeAudioPlayer } from "./hooks/useYouTubeAudioPl
 import { fuzzySearchTracks } from "./utils/fuzzySearch";
 import {
   deleteServerTrack,
+  deleteSharedPlaylist,
   fetchServerLibrary,
+  fetchSharedPlaylists,
   requestSongToAdmin,
+  saveSharedPlaylist,
   searchYouTubeOnline,
 } from "./services/api";
 import {
@@ -106,10 +109,22 @@ export default function App() {
     let loadedTracks: LibraryTrack[] = [];
     let online = false;
     try {
-      const serverTracks = await fetchServerLibrary();
+      const [serverTracks, sharedPls] = await Promise.all([
+        fetchServerLibrary(),
+        fetchSharedPlaylists().catch(() => [] as Playlist[]),
+      ]);
       loadedTracks = serverTracks;
       setTracks(serverTracks);
       writeLibrarySnapshot(serverTracks);
+      if (sharedPls.length > 0) {
+        setPlaylists((prev) => {
+          const sharedIds = new Set(sharedPls.map((p) => p.id));
+          const localOnly = prev.filter((p) => !sharedIds.has(p.id));
+          const merged = [...sharedPls, ...localOnly];
+          savePlaylists(merged);
+          return merged;
+        });
+      }
       setIsOfflineNetwork(false);
       online = true;
     } catch {
@@ -178,49 +193,81 @@ export default function App() {
   }, []);
 
   const handleCreatePlaylist = (name: string) => {
-    updatePlaylists((prev) => [makePlaylist(name), ...prev]);
+    const created = makePlaylist(name);
+    updatePlaylists((prev) => [created, ...prev]);
+    if (IS_ADMIN_HOST) {
+      void saveSharedPlaylist(created).catch(() => {});
+    }
   };
 
   const handleCreatePlaylistWithTrack = (name: string, trackId: string) => {
-    updatePlaylists((prev) => [makePlaylist(name, [trackId]), ...prev]);
+    const created = makePlaylist(name, [trackId]);
+    updatePlaylists((prev) => [created, ...prev]);
+    if (IS_ADMIN_HOST) {
+      void saveSharedPlaylist(created).catch(() => {});
+    }
   };
 
   const handleDeletePlaylist = (playlistId: string) => {
     updatePlaylists((prev) => prev.filter((p) => p.id !== playlistId));
+    if (IS_ADMIN_HOST) {
+      void deleteSharedPlaylist(playlistId).catch(() => {});
+    }
   };
 
   const handleToggleTrackInPlaylist = (playlistId: string, trackId: string) => {
+    let updatedItem: Playlist | null = null;
     updatePlaylists((prev) =>
       prev.map((p) => {
         if (p.id !== playlistId) return p;
         const exists = p.trackIds.includes(trackId);
-        return {
+        updatedItem = {
           ...p,
           trackIds: exists ? p.trackIds.filter((id) => id !== trackId) : [...p.trackIds, trackId],
           updatedAt: Date.now(),
         };
+        return updatedItem;
       })
     );
+    if (IS_ADMIN_HOST && updatedItem) {
+      void saveSharedPlaylist(updatedItem).catch(() => {});
+    }
   };
 
   const handleRemoveTrackFromPlaylist = (playlistId: string, trackId: string) => {
+    let updatedItem: Playlist | null = null;
     updatePlaylists((prev) =>
-      prev.map((p) =>
-        p.id === playlistId
-          ? { ...p, trackIds: p.trackIds.filter((id) => id !== trackId), updatedAt: Date.now() }
-          : p
-      )
+      prev.map((p) => {
+        if (p.id !== playlistId) return p;
+        updatedItem = {
+          ...p,
+          trackIds: p.trackIds.filter((id) => id !== trackId),
+          updatedAt: Date.now(),
+        };
+        return updatedItem;
+      })
     );
+    if (IS_ADMIN_HOST && updatedItem) {
+      void saveSharedPlaylist(updatedItem).catch(() => {});
+    }
   };
 
   const handleReorderPlaylist = (playlistId: string, fromIndex: number, toIndex: number) => {
+    let updatedItem: Playlist | null = null;
     updatePlaylists((prev) =>
-      prev.map((p) =>
-        p.id === playlistId
-          ? { ...p, trackIds: reorderArray(p.trackIds, fromIndex, toIndex), updatedAt: Date.now() }
-          : p
-      )
+      prev.map((p) => {
+        if (p.id !== playlistId) return p;
+        updatedItem = {
+          ...p,
+          trackIds: reorderArray(p.trackIds, fromIndex, toIndex),
+          updatedAt: Date.now(),
+        };
+        return updatedItem;
+      })
     );
+    if (IS_ADMIN_HOST && updatedItem) {
+      void saveSharedPlaylist(updatedItem).catch(() => {});
+    }
   };
 
   const handlePlayPlaylist = (playlistTracks: LibraryTrack[], startIndex = 0) => {
