@@ -3,7 +3,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from backend.server import _normalize_cover_jpg, _probe_duration, _generate_fallback_cover
@@ -132,8 +132,10 @@ def push_youtube_url(yt_url: str) -> None:
             )
 
             hls_files = [hls_dir / "index.m3u8"] + sorted(hls_dir.glob("seg_*.ts"))
-            for idx, hf in enumerate(hls_files, 1):
-                print(f"   Uploading HLS {idx}/{len(hls_files)} ({hf.name})...", flush=True)
+            total_hls = len(hls_files)
+            done_hls = 0
+
+            def _upload_hls(hf: Path) -> None:
                 with hf.open("rb") as hfh:
                     c_resp = httpx.post(
                         "https://yt.harjani.me/api/upload-hls-segment",
@@ -142,6 +144,14 @@ def push_youtube_url(yt_url: str) -> None:
                         timeout=120.0,
                     )
                     c_resp.raise_for_status()
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                futures = [pool.submit(_upload_hls, hf) for hf in hls_files]
+                for fut in as_completed(futures):
+                    fut.result()
+                    done_hls += 1
+                    if done_hls % 20 == 0 or done_hls == total_hls:
+                        print(f"   Uploaded HLS {done_hls}/{total_hls}...", flush=True)
 
             with cover_jpg.open("rb") as cf:
                 fin_resp = httpx.post(
