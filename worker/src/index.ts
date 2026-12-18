@@ -5,6 +5,8 @@ export interface Env {
   EXTRACTOR_URL?: string;
   EXTRACTOR_SECRET?: string;
   ADMIN_PIN?: string;
+  SUPABASE_URL?: string;
+  SUPABASE_SECRET_KEY?: string;
 }
 
 interface TrackRow {
@@ -33,6 +35,45 @@ const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Headers": "Content-Type, Range, X-Admin-Pin",
   "Access-Control-Expose-Headers": "Accept-Ranges, Content-Range, Content-Length",
 };
+
+async function supabasePut(
+  env: Env,
+  objectPath: string,
+  body: ArrayBuffer,
+  contentType: string
+): Promise<void> {
+  const base = (env.SUPABASE_URL || "").trim().replace(/\/+$/, "");
+  const key = (env.SUPABASE_SECRET_KEY || "").trim();
+  const res = await fetch(`${base}/storage/v1/object/yt-audio/${objectPath}`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${key}`,
+      apikey: key,
+      "Content-Type": contentType,
+      "x-upsert": "true",
+    },
+    body,
+  });
+  if (!res.ok) {
+    throw new Error(`Supabase upload failed (${res.status}): ${await res.text()}`);
+  }
+}
+
+async function supabaseGet(env: Env, objectPath: string): Promise<ArrayBuffer | null> {
+  const base = (env.SUPABASE_URL || "").trim().replace(/\/+$/, "");
+  if (!base) return null;
+  const key = (env.SUPABASE_SECRET_KEY || "").trim();
+  const res = await fetch(`${base}/storage/v1/object/yt-audio/${objectPath}`, {
+    headers: key
+      ? {
+          Authorization: `Bearer ${key}`,
+          apikey: key,
+        }
+      : {},
+  });
+  if (!res.ok) return null;
+  return res.arrayBuffer();
+}
 
 function isAdminAuthorized(request: Request, env: Env): boolean {
   const pin = (env.ADMIN_PIN || "").trim();
@@ -482,7 +523,14 @@ export default {
           return jsonResponse({ detail: "trackId, name, and file are required" }, 400);
         }
         const buf = await (file as File).arrayBuffer();
-        await env.YT_AUDIO_KV.put(`media:${trackId}:hls:${name}`, buf);
+        const contentType = name.endsWith(".m3u8")
+          ? "application/vnd.apple.mpegurl"
+          : "video/mp2t";
+        if (env.SUPABASE_URL && env.SUPABASE_SECRET_KEY) {
+          await supabasePut(env, `${trackId}/${name}`, buf, contentType);
+        } else {
+          await env.YT_AUDIO_KV.put(`media:${trackId}:hls:${name}`, buf);
+        }
         return jsonResponse({ ok: true, trackId, name, size: buf.byteLength });
       }
 
@@ -987,12 +1035,15 @@ export default {
         return jsonResponse({ track: rowToApiTrack(row) });
       }
 
-      // Serve HLS playlist & segments
+      // Serve HLS playlist & segments (KV first for legacy tracks, then Supabase Storage)
       const hlsMatch = path.match(/^\/media\/([a-zA-Z0-9_-]+)\/(index\.m3u8|seg_\d+\.ts)$/);
       if (hlsMatch && (request.method === "GET" || request.method === "HEAD")) {
         const tid = hlsMatch[1];
         const fileName = hlsMatch[2];
-        const buf = await env.YT_AUDIO_KV.get(`media:${tid}:hls:${fileName}`, "arrayBuffer");
+        let buf = await env.YT_AUDIO_KV.get(`media:${tid}:hls:${fileName}`, "arrayBuffer");
+        if (!buf && env.SUPABASE_URL) {
+          buf = await supabaseGet(env, `${tid}/${fileName}`);
+        }
         if (!buf) {
           return new Response("HLS asset not found", { status: 404, headers: CORS_HEADERS });
         }

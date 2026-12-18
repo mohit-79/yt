@@ -119,7 +119,7 @@ def push_youtube_url(yt_url: str) -> None:
                     "-f",
                     "hls",
                     "-hls_time",
-                    "10",
+                    "30",
                     "-hls_playlist_type",
                     "vod",
                     "-hls_segment_filename",
