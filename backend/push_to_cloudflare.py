@@ -23,8 +23,12 @@ def push_youtube_url(yt_url: str) -> None:
             [
                 yt_dlp_bin,
                 "--no-playlist",
+                "--rm-cache-dir",
+                "--force-ipv4",
+                "--js-runtimes",
+                "node",
                 "-f",
-                "bestaudio[ext=m4a]/bestaudio",
+                "bestaudio/best",
                 "--extract-audio",
                 "--audio-format",
                 "m4a",
@@ -77,25 +81,64 @@ def push_youtube_url(yt_url: str) -> None:
 
         import httpx
 
-        with final_audio.open("rb") as af, cover_jpg.open("rb") as cf:
-            resp = httpx.post(
-                CLOUD_ENDPOINT,
-                files={
-                    "file": ("audio.m4a", af, "audio/mp4"),
-                    "cover": ("cover.jpg", cf, "image/jpeg"),
-                },
-                data={
-                    "title": title,
-                    "artist": artist,
-                    "duration": str(duration),
-                    "source": "youtube",
-                    "youtubeId": yt_id,
-                    "sourceUrl": yt_url,
-                },
-                timeout=120.0,
-            )
-            resp.raise_for_status()
-            print("Uploaded to yt.harjani.me:", resp.json()["track"]["title"])
+        file_size = final_audio.stat().st_size
+        chunk_size = 4 * 1024 * 1024  # 4 MiB
+
+        if file_size <= 10 * 1024 * 1024:
+            with final_audio.open("rb") as af, cover_jpg.open("rb") as cf:
+                resp = httpx.post(
+                    CLOUD_ENDPOINT,
+                    files={
+                        "file": ("audio.m4a", af, "audio/mp4"),
+                        "cover": ("cover.jpg", cf, "image/jpeg"),
+                    },
+                    data={
+                        "title": title,
+                        "artist": artist,
+                        "duration": str(duration),
+                        "source": "youtube",
+                        "youtubeId": yt_id,
+                        "sourceUrl": yt_url,
+                    },
+                    timeout=120.0,
+                )
+                resp.raise_for_status()
+                print("Uploaded to yt.harjani.me:", resp.json()["track"]["title"])
+        else:
+            track_id = f"yt_{yt_id}" if yt_id else f"upl_{duration}"
+            chunk_count = (file_size + chunk_size - 1) // chunk_size
+            with final_audio.open("rb") as af:
+                for idx in range(chunk_count):
+                    print(f"   Uploading chunk {idx + 1}/{chunk_count}...", flush=True)
+                    chunk_bytes = af.read(chunk_size)
+                    c_resp = httpx.post(
+                        "https://yt.harjani.me/api/upload-chunk",
+                        files={"chunk": ("chunk.bin", chunk_bytes, "application/octet-stream")},
+                        data={"trackId": track_id, "chunkIndex": str(idx)},
+                        timeout=120.0,
+                    )
+                    c_resp.raise_for_status()
+
+            with cover_jpg.open("rb") as cf:
+                fin_resp = httpx.post(
+                    "https://yt.harjani.me/api/upload-complete",
+                    files={"cover": ("cover.jpg", cf, "image/jpeg")},
+                    data={
+                        "trackId": track_id,
+                        "title": title,
+                        "artist": artist,
+                        "duration": str(duration),
+                        "fileSize": str(file_size),
+                        "chunkCount": str(chunk_count),
+                        "source": "youtube",
+                        "youtubeId": yt_id,
+                        "sourceUrl": yt_url,
+                        "audioMime": "audio/mp4",
+                    },
+                    timeout=120.0,
+                )
+                fin_resp.raise_for_status()
+                print("Uploaded (chunked) to yt.harjani.me:", fin_resp.json()["track"]["title"])
 
 
 if __name__ == "__main__":

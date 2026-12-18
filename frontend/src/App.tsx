@@ -13,12 +13,14 @@ import { OnlinePlayerModal } from "./components/OnlinePlayerModal";
 import { MobileBottomNav } from "./components/MobileBottomNav";
 import { PlaylistsView } from "./components/PlaylistsView";
 import { AddToPlaylistModal } from "./components/AddToPlaylistModal";
+import { AdminRequestsView } from "./components/AdminRequestsView";
 import { Button } from "./components/Button";
-import { useYouTubeAudioPlayer } from "./hooks/useYouTubeAudioPlayer";
+import { IS_ADMIN_HOST } from "./config";
+import { readLastPlayed, useYouTubeAudioPlayer } from "./hooks/useYouTubeAudioPlayer";
 import {
   deleteServerTrack,
   fetchServerLibrary,
-  fetchYouTubeToLibrary,
+  requestSongToAdmin,
   searchYouTubeOnline,
 } from "./services/api";
 import {
@@ -49,6 +51,7 @@ export default function App() {
   const [tracks, setTracks] = useState<LibraryTrack[]>(() => readLibrarySnapshot());
   const [cachedIds, setCachedIds] = useState<Set<string>>(() => new Set());
   const [cachingIds, setCachingIds] = useState<Set<string>>(() => new Set());
+  const [cachingProgress, setCachingProgress] = useState<Record<string, number>>({});
   const [isRefreshingLibrary, setIsRefreshingLibrary] = useState(false);
   const [isBulkCaching, setIsBulkCaching] = useState(false);
   const [isOfflineNetwork, setIsOfflineNetwork] = useState(
@@ -73,10 +76,12 @@ export default function App() {
   const [isSearchingOnline, setIsSearchingOnline] = useState(false);
   const [onlineSearchError, setOnlineSearchError] = useState<string | null>(null);
   const [savingOnlineIds, setSavingOnlineIds] = useState<Set<string>>(() => new Set());
+  const [requestedYoutubeIds, setRequestedYoutubeIds] = useState<Set<string>>(() => new Set());
 
   const {
     state: playerState,
     playTrack,
+    resumeTrack,
     playAllLoop,
     toggle,
     next,
@@ -195,6 +200,14 @@ export default function App() {
     playTrack(target, playlistTracks);
   };
 
+  const lastPlayed = useMemo(() => readLastPlayed(), []);
+  const resumeCandidate = useMemo(() => {
+    if (playerState.currentTrack || !lastPlayed) return null;
+    const tr = tracksById.get(lastPlayed.trackId);
+    if (!tr) return null;
+    return { track: tr, time: lastPlayed.currentTime };
+  }, [playerState.currentTrack, lastPlayed, tracksById]);
+
   const savedYoutubeIds = useMemo(() => {
     const set = new Set<string>();
     for (const t of tracks) {
@@ -231,7 +244,9 @@ export default function App() {
       if (cachedIds.has(track.id)) {
         await removeTrackOffline(track);
       } else {
-        await cacheTrackOffline(track);
+        await cacheTrackOffline(track, (pct) => {
+          setCachingProgress((prev) => ({ ...prev, [track.id]: pct }));
+        });
       }
       await refreshCacheState();
     } finally {
@@ -249,7 +264,9 @@ export default function App() {
     try {
       for (const track of uncachedTracks) {
         setCachingIds((prev) => new Set(prev).add(track.id));
-        await cacheTrackOffline(track);
+        await cacheTrackOffline(track, (pct) => {
+          setCachingProgress((prev) => ({ ...prev, [track.id]: pct }));
+        });
         setCachingIds((prev) => {
           const nextSet = new Set(prev);
           nextSet.delete(track.id);
@@ -314,6 +331,12 @@ export default function App() {
 
   const handleOnlineSearch = async (query: string) => {
     setActiveTab("search");
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setOnlineResults([]);
+      setOnlineSearchError(null);
+      setIsSearchingOnline(false);
+      return;
+    }
     setIsSearchingOnline(true);
     setOnlineSearchError(null);
     try {
@@ -321,24 +344,20 @@ export default function App() {
       setOnlineResults(results);
     } catch (err) {
       setOnlineSearchError(
-        err instanceof Error ? err.message : "Could not reach laptop server for YouTube search."
+        err instanceof Error ? err.message : "Could not reach server for YouTube search."
       );
     } finally {
       setIsSearchingOnline(false);
     }
   };
 
-  const handleSaveOnlineTrack = async (item: OnlineSearchResult) => {
+  const handleRequestOnlineTrack = async (item: OnlineSearchResult) => {
     setSavingOnlineIds((prev) => new Set(prev).add(item.youtubeId));
     try {
-      const track = await fetchYouTubeToLibrary({
-        url: item.url,
-        title: item.title,
-        artist: item.channel,
-      });
-      await handleTrackAdded(track, true);
+      await requestSongToAdmin(item);
+      setRequestedYoutubeIds((prev) => new Set(prev).add(item.youtubeId));
     } catch (err) {
-      setOnlineSearchError(err instanceof Error ? err.message : "Failed to extract audio");
+      setOnlineSearchError(err instanceof Error ? err.message : "Failed to send request");
     } finally {
       setSavingOnlineIds((prev) => {
         const nextSet = new Set(prev);
@@ -396,8 +415,10 @@ export default function App() {
           />
 
           <main className="flex-1 min-w-0 px-3 sm:px-6 pb-36 md:pb-24">
+            {IS_ADMIN_HOST && activeTab === "home" && <AdminRequestsView />}
+
             {/* HOME / OFFLINE TABS */}
-            {(activeTab === "home" || activeTab === "offline") && (
+            {!IS_ADMIN_HOST && (activeTab === "home" || activeTab === "offline") && (
               <>
                 {activeTab === "home" && (
                   <div className="py-3">
@@ -471,6 +492,19 @@ export default function App() {
                       Sync
                     </Button>
 
+                    {resumeCandidate && (
+                      <Button
+                        type="button"
+                        onClick={() =>
+                          resumeTrack(resumeCandidate.track, tracks, resumeCandidate.time)
+                        }
+                        className="text-xs px-3 py-1.5 flex items-center gap-1.5 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30"
+                      >
+                        <Play className="w-3.5 h-3.5" fill="currentColor" />
+                        Resume: {resumeCandidate.track.title.slice(0, 22)}
+                      </Button>
+                    )}
+
                     {tracks.length > 0 && (
                       <Button
                         type="button"
@@ -528,6 +562,7 @@ export default function App() {
                         track={track}
                         isOffline={cachedIds.has(track.id)}
                         isCaching={cachingIds.has(track.id)}
+                        cacheProgress={cachingProgress[track.id] ?? 0}
                         isActive={playerState.currentTrack?.id === track.id}
                         isPlaying={playerState.isPlaying}
                         onPlay={handlePlayTrackCard}
@@ -569,13 +604,24 @@ export default function App() {
 
                 <OnlineSearchSection
                   query={searchQuery}
+                  offlineMatches={filteredHomeTracks}
+                  cachedIds={cachedIds}
                   results={onlineResults}
                   isSearching={isSearchingOnline}
                   error={onlineSearchError}
                   savingIds={savingOnlineIds}
                   savedYoutubeIds={savedYoutubeIds}
-                  onPlayOnline={(item) => setOnlinePreview(item)}
-                  onSaveOffline={(item) => void handleSaveOnlineTrack(item)}
+                  requestedYoutubeIds={requestedYoutubeIds}
+                  onPlayOfflineTrack={(track) => playTrack(track, filteredHomeTracks)}
+                  onPlayOnline={(item) => {
+                    const localMatch = tracks.find((t) => t.youtubeId === item.youtubeId);
+                    if (localMatch) {
+                      playTrack(localMatch, tracks);
+                      return;
+                    }
+                    setOnlinePreview(item);
+                  }}
+                  onRequestSong={(item) => void handleRequestOnlineTrack(item)}
                 />
               </div>
             )}
@@ -635,8 +681,9 @@ export default function App() {
         <OnlinePlayerModal
           item={onlinePreview}
           isSaving={Boolean(onlinePreview && savingOnlineIds.has(onlinePreview.youtubeId))}
+          isRequested={Boolean(onlinePreview && requestedYoutubeIds.has(onlinePreview.youtubeId))}
           onClose={() => setOnlinePreview(null)}
-          onSaveOffline={(item) => void handleSaveOnlineTrack(item)}
+          onRequestSong={(item) => void handleRequestOnlineTrack(item)}
         />
       </div>
     </SidebarProvider>

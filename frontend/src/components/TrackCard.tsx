@@ -1,4 +1,4 @@
-import { CheckCircle2, Download, ListPlus, Loader2, Music2, Play, Trash2 } from "lucide-react";
+import { CheckCircle2, Download, ListPlus, Music2, Play, Trash2 } from "lucide-react";
 import { formatDuration } from "../utils/formatDuration";
 import { formatTimeAgo } from "../utils/formatTimeAgo";
 import type { LibraryTrack } from "../types/media";
@@ -7,6 +7,7 @@ type TrackCardProps = {
   track: LibraryTrack;
   isOffline: boolean;
   isCaching: boolean;
+  cacheProgress?: number;
   isActive: boolean;
   isPlaying: boolean;
   onPlay: (track: LibraryTrack) => void;
@@ -24,6 +25,7 @@ export function TrackCard({
   track,
   isOffline,
   isCaching,
+  cacheProgress = 0,
   isActive,
   isPlaying,
   onPlay,
@@ -119,7 +121,33 @@ export function TrackCard({
             }`}
           >
             {isCaching ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
+              <div className="relative w-7 h-7 flex items-center justify-center">
+                <svg className="w-7 h-7 -rotate-90" viewBox="0 0 28 28">
+                  <circle
+                    cx="14"
+                    cy="14"
+                    r="11"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeOpacity="0.2"
+                    strokeWidth="2.5"
+                  />
+                  <circle
+                    cx="14"
+                    cy="14"
+                    r="11"
+                    fill="none"
+                    stroke="#10b981"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeDasharray={2 * Math.PI * 11}
+                    strokeDashoffset={2 * Math.PI * 11 * (1 - Math.min(100, cacheProgress) / 100)}
+                  />
+                </svg>
+                <span className="absolute text-[8px] font-bold text-emerald-300 tabular-nums">
+                  {cacheProgress}%
+                </span>
+              </div>
             ) : isOffline ? (
               <CheckCircle2 className="w-4 h-4" />
             ) : (

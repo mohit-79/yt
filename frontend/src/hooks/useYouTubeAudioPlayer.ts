@@ -9,6 +9,30 @@ import {
 import type { LibraryTrack } from '../types/media';
 
 let sharedPlayer: PwaPlayer | null = null;
+const LAST_PLAYED_KEY = 'yt_audio_last_played_v1';
+
+export interface LastPlayedInfo {
+  trackId: string;
+  currentTime: number;
+}
+
+export function readLastPlayed(): LastPlayedInfo | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(LAST_PLAYED_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.trackId) {
+      return {
+        trackId: String(parsed.trackId),
+        currentTime: Number(parsed.currentTime || 0),
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
 
 function toPwaTrack(item: LibraryTrack): Track {
   return {
@@ -56,8 +80,26 @@ export function useYouTubeAudioPlayer() {
   const [sleepEndOfTrack, setSleepEndOfTrack] = useState<boolean>(false);
 
   useEffect(() => {
+    let lastSavedAt = 0;
     const unsubscribePlayer = player.subscribe((nextState) => {
       setState(nextState);
+      if (nextState.currentTrack && typeof localStorage !== 'undefined') {
+        const now = Date.now();
+        if (now - lastSavedAt > 3000) {
+          lastSavedAt = now;
+          try {
+            localStorage.setItem(
+              LAST_PLAYED_KEY,
+              JSON.stringify({
+                trackId: String(nextState.currentTrack.id),
+                currentTime: Math.floor(nextState.currentTime || 0),
+              })
+            );
+          } catch {
+            // ignore
+          }
+        }
+      }
     });
     const unsubscribeTimer = player.getSleepTimer().subscribe((timerState) => {
       setSleepRemainingSec(timerState.remainingSeconds);
@@ -117,9 +159,25 @@ export function useYouTubeAudioPlayer() {
     }
   }, [player]);
 
+  const resumeTrack = useCallback(
+    (track: LibraryTrack, queueTracks: LibraryTrack[], positionSec: number) => {
+      const list = queueTracks.length > 0 ? queueTracks : [track];
+      const idx = Math.max(
+        0,
+        list.findIndex((t) => t.id === track.id)
+      );
+      player.setQueue(list.map(toPwaTrack), idx, true);
+      if (positionSec > 2) {
+        setTimeout(() => player.seek(positionSec), 350);
+      }
+    },
+    [player]
+  );
+
   return {
     state,
     playTrack,
+    resumeTrack,
     playAllLoop,
     toggle: () => player.toggle(),
     play: () => player.play(),

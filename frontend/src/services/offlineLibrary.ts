@@ -50,15 +50,69 @@ export async function requestPersistentStorage(): Promise<boolean> {
   return false;
 }
 
-export async function cacheTrackOffline(track: LibraryTrack): Promise<boolean> {
+export async function cacheTrackOffline(
+  track: LibraryTrack,
+  onProgress?: (percent: number) => void
+): Promise<boolean> {
   await requestPersistentStorage();
+  onProgress?.(0);
 
-  const ok = await audioCache.cacheTrack(track.audioUrl, {
-    id: track.id,
-    name: track.title,
-    artist: track.artist,
-    cover: track.coverUrl,
-  });
+  let ok = false;
+  try {
+    const res = await fetch(track.audioUrl);
+    if (!res.ok) return false;
+
+    const total = Number(res.headers.get('Content-Length') || 0);
+    let finalResponse: Response;
+
+    if (res.body && total > 0) {
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let received = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          chunks.push(value);
+          received += value.byteLength;
+          onProgress?.(Math.min(99, Math.round((received / total) * 100)));
+        }
+      }
+
+      const blob = new Blob(chunks as BlobPart[], {
+        type: res.headers.get('Content-Type') || 'audio/mp4',
+      });
+      const headers = new Headers(res.headers);
+      headers.set('Content-Length', String(blob.size));
+      finalResponse = new Response(blob, {
+        status: 200,
+        statusText: 'OK',
+        headers,
+      });
+    } else {
+      finalResponse = res;
+    }
+
+    if (typeof caches !== 'undefined') {
+      const cache = await caches.open(AUDIO_CACHE_NAME);
+      await cache.put(track.audioUrl, finalResponse);
+      const metaMap = audioCache.readMeta();
+      metaMap[track.audioUrl] = {
+        id: track.id,
+        name: track.title,
+        artist: track.artist,
+        cover: track.coverUrl,
+        time: Date.now(),
+        playCount: audioCache.getPlayCount(track.id),
+      };
+      audioCache.writeMeta(metaMap);
+      onProgress?.(100);
+      ok = true;
+    }
+  } catch {
+    ok = false;
+  }
 
   if (ok && typeof caches !== 'undefined' && track.coverUrl) {
     try {

@@ -1,10 +1,24 @@
+# Python / Virtualenv / Media
 backend/.venv/
 backend/media/
 backend/tmp/
 backend/__pycache__/
 extractor/__pycache__/
+*.pyc
+*.pyo
+
+# Node / Vite / Build outputs
 frontend/node_modules/
 frontend/dist/
+*.tsbuildinfo
+
+# Cloudflare / Wrangler
 .wrangler/
+
+# Logs, OS, & temporary scripts
 temp.bat
-*.pyc
+*.log
+.DS_Store
+Thumbs.db
+.env.local
+.env.*.local

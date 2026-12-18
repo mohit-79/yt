@@ -1,5 +1,5 @@
 import { apiUrl, resolveMediaUrl } from '../config';
-import type { LibraryTrack, OnlineSearchResult } from '../types/media';
+import type { LibraryTrack, OnlineSearchResult, SongRequest } from '../types/media';
 
 function normalizeTrack(track: LibraryTrack): LibraryTrack {
   return {
@@ -85,4 +85,56 @@ export async function uploadMediaToLibrary(formData: FormData): Promise<LibraryT
   });
   const data = await parseJsonOrThrow<{ track: LibraryTrack }>(res);
   return normalizeTrack(data.track);
+}
+
+export async function requestSongToAdmin(item: OnlineSearchResult): Promise<SongRequest> {
+  const res = await fetch(apiUrl('/api/requests'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(item),
+  });
+  const data = await parseJsonOrThrow<{ request: SongRequest }>(res);
+  return data.request;
+}
+
+export async function fetchSongRequests(status?: string): Promise<SongRequest[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+  const res = await fetch(apiUrl(`/api/requests${qs}`), { cache: 'no-store' });
+  const data = await parseJsonOrThrow<{ requests: SongRequest[] }>(res);
+  return data.requests || [];
+}
+
+function adminHeaders(): Record<string, string> {
+  const pin =
+    typeof localStorage !== 'undefined' ? localStorage.getItem('yt_admin_pin') || '' : '';
+  return pin ? { 'X-Admin-Pin': pin } : {};
+}
+
+export async function approveAllRequests(): Promise<number> {
+  const res = await fetch(apiUrl('/api/requests/approve-all'), {
+    method: 'POST',
+    headers: adminHeaders(),
+  });
+  const data = await parseJsonOrThrow<{ updated: number }>(res);
+  return data.updated || 0;
+}
+
+export async function updateRequestStatus(
+  id: string,
+  status: 'pending' | 'approved' | 'done' | 'rejected'
+): Promise<void> {
+  const res = await fetch(apiUrl(`/api/requests/${encodeURIComponent(id)}/status`), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+    body: JSON.stringify({ status }),
+  });
+  await parseJsonOrThrow<{ id: string; status: string }>(res);
+}
+
+export async function deleteSongRequest(id: string): Promise<void> {
+  const res = await fetch(apiUrl(`/api/requests/${encodeURIComponent(id)}`), {
+    method: 'DELETE',
+    headers: adminHeaders(),
+  });
+  await parseJsonOrThrow<{ deleted: string }>(res);
 }

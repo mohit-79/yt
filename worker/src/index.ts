@@ -4,6 +4,7 @@ export interface Env {
   YT_AUDIO_KV: KVNamespace;
   EXTRACTOR_URL?: string;
   EXTRACTOR_SECRET?: string;
+  ADMIN_PIN?: string;
 }
 
 interface TrackRow {
@@ -29,9 +30,16 @@ const CHUNK_SIZE = 4 * 1024 * 1024; // 4 MiB per KV entry (safely under 25 MiB K
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Range",
+  "Access-Control-Allow-Headers": "Content-Type, Range, X-Admin-Pin",
   "Access-Control-Expose-Headers": "Accept-Ranges, Content-Range, Content-Length",
 };
+
+function isAdminAuthorized(request: Request, env: Env): boolean {
+  const pin = (env.ADMIN_PIN || "").trim();
+  if (!pin) return true;
+  const provided = (request.headers.get("X-Admin-Pin") || "").trim();
+  return provided === pin;
+}
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -117,6 +125,22 @@ async function ensureSchema(db: D1Database): Promise<void> {
         category TEXT NOT NULL DEFAULT 'Uploaded',
         youtube_id TEXT,
         source_url TEXT,
+        created_at INTEGER NOT NULL
+      )`
+    )
+    .run();
+
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS requests (
+        id TEXT PRIMARY KEY,
+        youtube_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        url TEXT NOT NULL,
+        thumbnail_url TEXT NOT NULL,
+        duration INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending',
         created_at INTEGER NOT NULL
       )`
     )
@@ -435,6 +459,97 @@ export default {
         return jsonResponse({ deleted: tid });
       }
 
+      // Chunked upload for large files (>10 MiB) to stay well under 128 MB Worker RAM
+      if (path === "/api/upload-chunk" && request.method === "POST") {
+        const form = await request.formData();
+        const trackId = String(form.get("trackId") || "").replace(/[^a-zA-Z0-9_-]/g, "");
+        const chunkIndex = parseInt(String(form.get("chunkIndex") || "-1"), 10);
+        const chunk = form.get("chunk");
+        if (!trackId || chunkIndex < 0 || !chunk || typeof chunk === "string") {
+          return jsonResponse({ detail: "trackId, chunkIndex, and chunk are required" }, 400);
+        }
+        const buf = await (chunk as File).arrayBuffer();
+        await env.YT_AUDIO_KV.put(`media:${trackId}:chunk:${chunkIndex}`, buf);
+        return jsonResponse({ ok: true, trackId, chunkIndex, size: buf.byteLength });
+      }
+
+      if (path === "/api/upload-complete" && request.method === "POST") {
+        await ensureSchema(env.yt_audio_db);
+        const form = await request.formData();
+        const trackId = String(form.get("trackId") || "").replace(/[^a-zA-Z0-9_-]/g, "");
+        const title = String(form.get("title") || "").trim() || "Uploaded Track";
+        const artist = String(form.get("artist") || "").trim() || "My Uploads";
+        const duration = parseInt(String(form.get("duration") || "0"), 10) || 0;
+        const fileSize = parseInt(String(form.get("fileSize") || "0"), 10) || 0;
+        const chunkCount = parseInt(String(form.get("chunkCount") || "0"), 10) || 0;
+        const source = String(form.get("source") || "upload") === "youtube" ? "youtube" : "upload";
+        const youtubeId = String(form.get("youtubeId") || "").trim() || null;
+        const sourceUrl = String(form.get("sourceUrl") || "").trim() || null;
+        const audioMime = String(form.get("audioMime") || "audio/mp4");
+
+        if (!trackId || fileSize <= 0 || chunkCount <= 0) {
+          return jsonResponse({ detail: "trackId, fileSize, and chunkCount are required" }, 400);
+        }
+
+        let hasCover = 0;
+        let coverMime = "image/jpeg";
+        const coverField = form.get("cover");
+        if (coverField && typeof coverField !== "string") {
+          const coverFile = coverField as File;
+          const coverBytes = await coverFile.arrayBuffer();
+          if (coverBytes.byteLength > 0) {
+            coverMime = coverFile.type || "image/jpeg";
+            hasCover = 1;
+            await env.YT_AUDIO_KV.put(`media:${trackId}:cover`, coverBytes);
+          }
+        }
+
+        const row: TrackRow = {
+          id: trackId,
+          title,
+          artist,
+          duration,
+          file_size: fileSize,
+          chunk_count: chunkCount,
+          chunk_size: CHUNK_SIZE,
+          audio_mime: audioMime,
+          cover_mime: coverMime,
+          has_cover: hasCover,
+          source,
+          category: source === "youtube" ? "YouTube" : "Uploaded",
+          youtube_id: youtubeId,
+          source_url: sourceUrl,
+          created_at: Date.now(),
+        };
+
+        await env.yt_audio_db
+          .prepare(
+            `INSERT OR REPLACE INTO tracks
+              (id, title, artist, duration, file_size, chunk_count, chunk_size, audio_mime, cover_mime, has_cover, source, category, youtube_id, source_url, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            row.id,
+            row.title,
+            row.artist,
+            row.duration,
+            row.file_size,
+            row.chunk_count,
+            row.chunk_size,
+            row.audio_mime,
+            row.cover_mime,
+            row.has_cover,
+            row.source,
+            row.category,
+            row.youtube_id,
+            row.source_url,
+            row.created_at
+          )
+          .run();
+
+        return jsonResponse({ track: rowToApiTrack(row) });
+      }
+
       // Upload audio (+ optional cover) to KV + D1
       if (path === "/api/upload" && request.method === "POST") {
         await ensureSchema(env.yt_audio_db);
@@ -542,6 +657,100 @@ export default {
         warmExtractor(env, ctx);
         const results = await searchYouTubeFromWorker(q);
         return jsonResponse({ results });
+      }
+
+      // Song Requests Queue (Phone -> Admin -> Laptop Sync)
+      if (path === "/api/requests" && request.method === "GET") {
+        await ensureSchema(env.yt_audio_db);
+        const statusFilter = (url.searchParams.get("status") || "").trim();
+        const stmt = statusFilter
+          ? env.yt_audio_db
+              .prepare("SELECT * FROM requests WHERE status = ? ORDER BY created_at DESC")
+              .bind(statusFilter)
+          : env.yt_audio_db.prepare("SELECT * FROM requests ORDER BY created_at DESC");
+        const { results } = await stmt.all();
+        return jsonResponse({ requests: results || [] });
+      }
+
+      if (path === "/api/requests" && request.method === "POST") {
+        await ensureSchema(env.yt_audio_db);
+        const body: any = await request.json().catch(() => ({}));
+        const youtubeId = String(body?.youtubeId || "").trim();
+        const title = String(body?.title || "").trim();
+        const reqUrl = String(body?.url || "").trim();
+        if (!youtubeId || !title || !reqUrl) {
+          return jsonResponse({ detail: "youtubeId, title, and url are required" }, 400);
+        }
+        const id = `req_${youtubeId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+        const channel = String(body?.channel || "YouTube").trim();
+        const thumbnailUrl =
+          String(body?.thumbnailUrl || "").trim() ||
+          `https://i.ytimg.com/vi/${youtubeId}/hqdefault.jpg`;
+        const duration = parseInt(String(body?.duration || "0"), 10) || 0;
+        const createdAt = Date.now();
+
+        await env.yt_audio_db
+          .prepare(
+            `INSERT OR REPLACE INTO requests (id, youtube_id, title, channel, url, thumbnail_url, duration, status, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+          )
+          .bind(id, youtubeId, title, channel, reqUrl, thumbnailUrl, duration, createdAt)
+          .run();
+
+        return jsonResponse({
+          request: {
+            id,
+            youtube_id: youtubeId,
+            title,
+            channel,
+            url: reqUrl,
+            thumbnail_url: thumbnailUrl,
+            duration,
+            status: "pending",
+            created_at: createdAt,
+          },
+        });
+      }
+
+      if (path === "/api/requests/approve-all" && request.method === "POST") {
+        if (!isAdminAuthorized(request, env)) {
+          return jsonResponse({ detail: "Invalid or missing Admin PIN" }, 401);
+        }
+        await ensureSchema(env.yt_audio_db);
+        const res = await env.yt_audio_db
+          .prepare("UPDATE requests SET status = 'approved' WHERE status = 'pending'")
+          .run();
+        return jsonResponse({ updated: res.meta?.changes ?? 0 });
+      }
+
+      const reqStatusMatch = path.match(/^\/api\/requests\/([a-zA-Z0-9_-]+)\/status$/);
+      if (reqStatusMatch && request.method === "POST") {
+        if (!isAdminAuthorized(request, env)) {
+          return jsonResponse({ detail: "Invalid or missing Admin PIN" }, 401);
+        }
+        await ensureSchema(env.yt_audio_db);
+        const reqId = reqStatusMatch[1];
+        const body: any = await request.json().catch(() => ({}));
+        const nextStatus = String(body?.status || "").trim();
+        if (!["pending", "approved", "done", "rejected"].includes(nextStatus)) {
+          return jsonResponse({ detail: "Invalid status" }, 400);
+        }
+        await env.yt_audio_db
+          .prepare("UPDATE requests SET status = ? WHERE id = ?")
+          .bind(nextStatus, reqId)
+          .run();
+        return jsonResponse({ id: reqId, status: nextStatus });
+      }
+
+      const reqDeleteMatch = path.match(/^\/api\/requests\/([a-zA-Z0-9_-]+)$/);
+      if (reqDeleteMatch && request.method === "DELETE") {
+        if (!isAdminAuthorized(request, env)) {
+          return jsonResponse({ detail: "Invalid or missing Admin PIN" }, 401);
+        }
+        await ensureSchema(env.yt_audio_db);
+        const reqId = reqDeleteMatch[1];
+        await env.yt_audio_db.prepare("DELETE FROM requests WHERE id = ?").bind(reqId).run();
+        return jsonResponse({ deleted: reqId });
       }
 
       // YouTube URL fetch: prefer external yt-dlp micro-extractor -> Cloudflare KV/D1, fallback to Innertube/Piped

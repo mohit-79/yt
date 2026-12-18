@@ -8,6 +8,10 @@
     {
       "pattern": "yt.harjani.me",
       "custom_domain": true
+    },
+    {
+      "pattern": "admin.yt.harjani.me",
+      "custom_domain": true
     }
   ],
   "assets": {

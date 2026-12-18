@@ -32,3 +32,15 @@ export interface Playlist {
   createdAt: number;
   updatedAt: number;
 }
+
+export interface SongRequest {
+  id: string;
+  youtube_id: string;
+  title: string;
+  channel: string;
+  url: string;
+  thumbnail_url: string;
+  duration: number;
+  status: 'pending' | 'approved' | 'done' | 'rejected';
+  created_at: number;
+}
